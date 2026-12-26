@@ -41,8 +41,8 @@ If the site cannot confirm an opt-out, try the same link again.
 Pause scheduled sends and let active batches finish before replacing files. Older workers
 do not claim messages. Use the UserSpice updater or activate the updated plugin to run
 migration 00001. It cancels queued opt-outs and recalculates campaign summaries from the
-send log without sending mail or changing the schema. The migration can be repeated if
-interrupted. Review any old, interrupted batches against mail records before resuming.
+send log without sending mail or changing the schema. If one campaign fails, the
+update continues with the others and leaves the migration pending for a retry. Review any old, interrupted batches against mail records before resuming.
 Version 1.0.0 may have left an accepted message marked queued.
 
 ## Reading delivery results

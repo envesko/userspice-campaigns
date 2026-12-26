@@ -23,12 +23,22 @@ if (in_array($user->data()->id, $master_account) && pluginActive($plugin_name, t
             require_once __DIR__ . '/delivery.php';
             try {
                 $campaignIds = campaignDeliveryQuery('SELECT id FROM campaigns ORDER BY id')->results();
-                foreach ($campaignIds as $campaignRow) {
-                    campaignReconcile($campaignRow->id);
-                }
             } catch (Throwable $e) {
-                usError('Campaign history could not be reconciled. Retry the plugin update.');
-                logger($user->data()->id, 'Migrations', 'Campaigns migration 00001 incomplete');
+                usError('Campaign history could not be read. Retry the plugin update.');
+                return;
+            }
+            $campaignFailures = 0;
+            foreach ($campaignIds as $campaignRow) {
+                try {
+                    campaignReconcile($campaignRow->id);
+                } catch (Throwable $e) {
+                    // Each campaign has its own transaction. Keep processing independent rows.
+                    ++$campaignFailures;
+                }
+            }
+            if ($campaignFailures > 0) {
+                usError('Some campaign histories could not be reconciled. Retry the plugin update.');
+                logger($user->data()->id, 'Migrations', "Campaigns migration 00001 incomplete for $campaignFailures campaign(s)");
                 return;
             }
             $existing[] = '00001';

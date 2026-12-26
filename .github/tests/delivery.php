@@ -248,8 +248,20 @@ $failed = queueRecipients('legacyfail');
 sql("UPDATE campaign_sends SET Status = 'failed' WHERE fkCampaignID = ?", [$failed]);
 sql("UPDATE campaigns SET Status = 'sent', SentAt = NOW() WHERE id = ?", [$failed]);
 sql("UPDATE us_plugins SET updates = '[]' WHERE plugin = 'campaigns'");
+// Refuse one summary update. Later campaigns must still be reconciled.
+sql("CREATE TRIGGER deny_summary BEFORE UPDATE ON campaigns FOR EACH ROW
+     BEGIN IF OLD.id = $stale THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Fixture refused summary'; END IF; END");
+lifecycle('migrate');
+check(sql("SELECT updates FROM us_plugins WHERE plugin = 'campaigns'")->first()->updates === '[]',
+    'Partial migration remains retryable');
+check(campaignStats($stale)['queued'] === 1, 'Failed summary rolls back the recipient update');
+check(sql('SELECT Status FROM campaigns WHERE id = ?', [$failed])->first()->Status === 'failed',
+    'Later campaigns are reconciled despite an earlier failure');
+sql('DROP TRIGGER deny_summary');
 lifecycle('migrate');
 expectCampaign($stale, 'suppressed');
+check(in_array('00001', json_decode(sql("SELECT updates FROM us_plugins WHERE plugin = 'campaigns'")->first()->updates, true), true),
+    'Successful retry records the migration');
 expectCampaign($failed, 'failed');
 check(!deliveries('legacy') && !deliveries('legacyfail'), 'Upgrade never dispatches mail');
 echo "Campaign delivery tests passed. All mail was simulated.\n";
