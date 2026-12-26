@@ -49,12 +49,18 @@ $source = getenv('US_TEST_SOURCE');
 check($port > 1024 && $port <= 65535 && $port !== 3306 && $source, 'Set US_TEST_SOURCE and US_TEST_PORT for a disposable local instance.');
 require $source.'/users/classes/Config.php';
 require $source.'/users/classes/DB.php';
-$config = [];
 $worker = ($argv[1] ?? '') === 'worker';
 $schema = $worker ? getenv('US_TEST_SCHEMA') : 'us_plugin_test_'.bin2hex(random_bytes(8));
 check(preg_match('/^us_plugin_test_[0-9a-f]{16}$/D', $schema), 'Missing isolated schema');
 $host = '127.0.0.1;port='.$port;
-$db = DB::getDB([$host, 'information_schema', getenv('US_TEST_USER'), (string) getenv('US_TEST_PASSWORD')]);
+// Plugin lifecycle scripts use the default connection. Keep the fixture schema on that handle.
+$GLOBALS['config']['mysql'] = [
+    'host' => $host,
+    'db' => 'information_schema',
+    'username' => getenv('US_TEST_USER'),
+    'password' => (string) getenv('US_TEST_PASSWORD'),
+];
+$db = DB::getInstance();
 $abs_us_root = sys_get_temp_dir().'/'.$schema;
 $us_url_root = '/';
 $pluginDir = dirname(__DIR__, 2);

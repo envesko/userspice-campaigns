@@ -62,9 +62,12 @@ function email($to, $subject, $body, $options = [])
 sql('SET SESSION innodb_lock_wait_timeout = 3');
 if (($argv[1] ?? '') === 'worker') {
     if ($argv[3] === 'cron') {
-        function cronGuard($options) { echo "guard {$options['slug']}\n"; }
-        function cronBeat($slug, $status, $summary) { echo "beat $slug $status $summary\n"; }
+        // Keep the test traces silent until cron_send.php has set the response code.
+        $GLOBALS['cronTrace'] = '';
+        function cronGuard($options) { $GLOBALS['cronTrace'] .= "guard {$options['slug']}\n"; }
+        function cronBeat($slug, $status, $summary) { $GLOBALS['cronTrace'] .= "beat $slug $status $summary\n"; }
         register_shutdown_function(static function () {
+            echo $GLOBALS['cronTrace'];
             echo 'HTTP ' . (http_response_code() ?: 200);
         });
         require $abs_us_root . '/usersc/plugins/campaigns/files/cron_send.php';
@@ -76,7 +79,9 @@ if (($argv[1] ?? '') === 'worker') {
     exit(2); // Successful handling redirects.
 }
 
-sql('CREATE TABLE users (id INT PRIMARY KEY AUTO_INCREMENT, email VARCHAR(190), fname VARCHAR(30),
+// A stock UserSpice 6.2.1 user table can differ from the MySQL 8 plugin default.
+sql('CREATE TABLE users (id INT PRIMARY KEY AUTO_INCREMENT,
+     email VARCHAR(190) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci, fname VARCHAR(30),
      lname VARCHAR(30), username VARCHAR(30), permissions INT DEFAULT 1, active INT DEFAULT 1)');
 sql('CREATE TABLE fixture_mail (recipient VARCHAR(190), subject VARCHAR(255), body TEXT)');
 sql('CREATE TABLE email (id INT PRIMARY KEY, verify_url VARCHAR(255))');
@@ -141,6 +146,8 @@ check(!deliveries('optout') && campaignStats($id)['suppressed'] === 1, 'Queued o
 check($pending === 0, 'Opt-out cancels pending mail immediately');
 expectCampaign($id, 'suppressed');
 check(campaignQueue($id) === 0 && campaignRecipientCount([]) === 0, 'Suppressed address excluded from future queues');
+sql('UPDATE users SET email = UPPER(email)');
+check(campaignRecipientCount([]) === 0 && campaignQueue($id) === 0, 'Mixed-case opt-out stays excluded across collations');
 
 sql("CREATE TRIGGER deny_optout BEFORE INSERT ON campaign_suppression FOR EACH ROW
      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Fixture refused opt-out'");

@@ -4,6 +4,17 @@ Send segmented email campaigns to your users with per-recipient tracking and one
 unsubscribe suppression. Uses UserSpice's core `email()` mailer, so it respects whatever
 transport you have configured (PHPMailer/SMTP, Brevo, SendGrid, …).
 
+## Changes in 1.0.1 (beta)
+
+- Audience selection works when UserSpice and the plugin use different MySQL email collations.
+- Unsubscribing cancels pending mail. Each worker checks suppression again
+  before handing a message to the mailer.
+- Scheduled and manual workers claim recipients individually to prevent duplicate sends.
+- Delivery summaries distinguish suppressed, partial, failed and uncertain outcomes.
+  Unconfirmed attempts require review before another send.
+
+[Pause sending before upgrading from 1.0.0](#upgrading-from-100).
+
 ## Install
 1. Copy this folder to `usersc/plugins/campaigns/`.
 2. Admin → Plugin Manager → activate **Email Campaigns**.
@@ -74,7 +85,8 @@ up the schema and site without loading your site's `init.php` or sending email.
 
 ## Tables
 `campaigns`, `campaign_sends` (per-recipient status), `campaign_suppression`, `campaigns_config`.
-Retained on uninstall so send history + suppression list survive a reinstall.
+Deactivation preserves these four tables, including send history and the suppression list.
+Deleting the plugin drops all four. Back up the tables before an upgrade.
 
 ## Integrations
 - **Cron Heartbeat** - `files/cron_send.php` records a heartbeat each run.

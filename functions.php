@@ -82,10 +82,13 @@ if (!function_exists('campaignRecipients')) {
     {
         global $db;
         $s = campaignSegmentSql($segment);
+        // UserSpice and plugin tables can inherit different collations on the same site.
+        // Compare both sides as case-insensitive UTF-8 without changing the site's schema.
         $sql = "SELECT DISTINCT u.id, u.email, u.fname
                 FROM users u {$s['joins']}
                 WHERE {$s['where']}
-                AND u.email NOT IN (SELECT Email FROM campaign_suppression)
+                AND CONVERT(u.email USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                    NOT IN (SELECT CONVERT(Email USING utf8mb4) FROM campaign_suppression)
                 ORDER BY u.id ASC";
         try {
             return $db->query($sql, $s['params'])->results();
