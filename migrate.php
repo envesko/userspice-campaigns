@@ -11,16 +11,39 @@ if (in_array($user->data()->id, $master_account) && pluginActive($plugin_name, t
     $checkQ = $db->query('SELECT id, updates FROM us_plugins WHERE plugin = ?', [$plugin_name]);
     if ($checkQ->count() > 0) {
         $check = $checkQ->first();
-        $existing = ($check->updates == '') ? [] : json_decode($check->updates);
+        $existing = ($check->updates == '') ? [] : json_decode($check->updates, true);
+        if (!is_array($existing)) {
+            usError('Campaign migration history is unreadable. Check plugin updates before continuing.');
+            return;
+        }
 
-        // --- migrations go here, each with a unique code ---
-        // $update = '00001';
-        // if (!in_array($update, $existing)) {
-        //     // ...apply the change (ALTER TABLE, etc.)...
-        //     logger($user->data()->id, 'Migrations', "$update applied for $plugin_name");
-        //     $existing[] = $update;
-        //     $count++;
-        // }
+        // 1.0.0 marked fully failed batches sent and could leave opted-out recipients queued.
+        // No mail is sent here. Each summary is safe to repeat after an interruption.
+        if (!in_array('00001', $existing, true)) {
+            require_once __DIR__ . '/delivery.php';
+            try {
+                $campaignIds = campaignDeliveryQuery('SELECT id FROM campaigns ORDER BY id')->results();
+            } catch (Throwable $e) {
+                usError('Campaign history could not be read. Retry the plugin update.');
+                return;
+            }
+            $campaignFailures = 0;
+            foreach ($campaignIds as $campaignRow) {
+                try {
+                    campaignReconcile($campaignRow->id);
+                } catch (Throwable $e) {
+                    // Each campaign has its own transaction. Keep processing independent rows.
+                    ++$campaignFailures;
+                }
+            }
+            if ($campaignFailures > 0) {
+                usError('Some campaign histories could not be reconciled. Retry the plugin update.');
+                logger($user->data()->id, 'Migrations', "Campaigns migration 00001 incomplete for $campaignFailures campaign(s)");
+                return;
+            }
+            $existing[] = '00001';
+            $count++;
+        }
 
         $new = json_encode($existing);
         $db->update('us_plugins', $check->id, ['updates' => $new, 'last_check' => date('Y-m-d H:i:s')]);

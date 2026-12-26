@@ -18,11 +18,36 @@ if (function_exists('cronGuard')) {
     }
 }
 
-global $db;
-$pending = $db->query('SELECT DISTINCT fkCampaignID FROM campaign_sends WHERE Status = ?', ['queued'])->results();
-$totalSent = 0;
-foreach ($pending as $p) {
-    $res = campaignSendBatch((int)$p->fkCampaignID);
-    $totalSent += $res['sent'];
+// Recover interrupted summaries even if the final recipient was recorded before a crash.
+$totals = ['sent' => 0, 'failed' => 0, 'suppressed' => 0, 'uncertain' => 0];
+$errors = 0;
+try {
+    $pending = campaignDeliveryQuery(
+        "SELECT c.id FROM campaigns c
+         WHERE c.Status IN ('queued', 'sending', 'uncertain')
+            OR EXISTS (SELECT 1 FROM campaign_sends s WHERE s.fkCampaignID = c.id AND s.Status = 'queued')"
+    )->results();
+    foreach ($pending as $p) {
+        $res = campaignSendBatch((int)$p->id);
+        foreach ($totals as $key => $count) {
+            $totals[$key] += $res[$key];
+        }
+        if ($res['error'] || in_array($res['status'], ['failed', 'partial', 'uncertain'], true) || $res['failed']) {
+            ++$errors;
+        }
+    }
+} catch (Throwable $e) {
+    ++$errors;
 }
-echo "campaigns-send ran: {$totalSent} message(s) sent this batch\n";
+$summary = "{$totals['sent']} sent, {$totals['failed']} failed, {$totals['suppressed']} suppressed, "
+    . "{$totals['uncertain']} uncertain this run. {$errors} issue(s) require review.";
+if (function_exists('cronBeat')) {
+    cronBeat('campaigns-send', $errors ? 'fail' : 'ok', $summary);
+}
+if ($errors) {
+    http_response_code(503);
+}
+echo "campaigns-send ran. {$summary}\n";
+if ($errors && PHP_SAPI === 'cli') {
+    exit(1);
+}
