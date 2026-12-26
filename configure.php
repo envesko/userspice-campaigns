@@ -57,7 +57,11 @@ if (Input::exists()) {
 
     if ($do === 'queue') {
         $n = campaignQueue((int)Input::get('id'));
-        usSuccess("Queued {$n} recipient(s).");
+        if ($n === false) {
+            usError('Queueing could not be completed. Check the recipient counts before continuing.');
+        } else {
+            usSuccess("Queued {$n} recipient(s).");
+        }
         Redirect::to($selfUrl);
     }
 
@@ -67,22 +71,45 @@ if (Input::exists()) {
             Redirect::to($selfUrl);
         }
         $res = campaignSendBatch((int)Input::get('id'));
-        usSuccess("Batch sent: {$res['sent']} ok, {$res['failed']} failed, {$res['remaining']} remaining.");
+        $summary = "{$res['sent']} sent, {$res['failed']} failed, {$res['suppressed']} suppressed, {$res['uncertain']} uncertain.";
+        if ($res['error']) {
+            usError($summary . ' ' . $res['error']);
+        } elseif ($res['status'] === 'uncertain') {
+            usError($summary . ' Check the mail log for unconfirmed attempts. These will not be retried.');
+        } elseif ($res['failed'] || in_array($res['status'], ['failed', 'partial'], true)) {
+            usError($summary . " {$res['remaining']} remaining. This campaign has failed sends.");
+        } else {
+            usSuccess($summary . " {$res['remaining']} remaining.");
+        }
         Redirect::to($selfUrl);
     }
 
     if ($do === 'delete') {
         $id = (int)Input::get('id');
-        $db->query('DELETE FROM campaigns WHERE id = ?', [$id]);
-        $db->query('DELETE FROM campaign_sends WHERE fkCampaignID = ?', [$id]);
-        usSuccess('Campaign deleted.');
+        // A concurrent sender may have handed mail to the provider and still need its receipt.
+        $deleted = $db->query(
+            "DELETE c, s FROM campaigns c
+             LEFT JOIN campaign_sends s ON s.fkCampaignID = c.id
+             LEFT JOIN campaign_sends pending ON pending.fkCampaignID = c.id AND pending.Status = 'uncertain'
+             WHERE c.id = ? AND pending.id IS NULL",
+            [$id]
+        );
+        if ($deleted->error() || !$deleted->count()) {
+            usError('Campaign could not be deleted. Check for unconfirmed sends.');
+        } else {
+            usSuccess('Campaign deleted.');
+        }
         Redirect::to($selfUrl);
     }
 
     if ($do === 'suppress') {
-        campaignSuppress(Input::get('email'), 'manual');
-        logger($user->data()->id, 'Campaigns', 'Manually suppressed ' . Input::get('email'));
-        usSuccess('Email added to suppression list.');
+        $address = Input::get('email');
+        if (is_string($address) && campaignSuppress(html_entity_decode($address, ENT_QUOTES, 'UTF-8'), 'manual')) {
+            logger($user->data()->id, 'Campaigns', 'Manually suppressed a campaign address');
+            usSuccess('Email added to suppression list.');
+        } else {
+            usError('Suppression could not be confirmed. Please try again.');
+        }
         Redirect::to($selfUrl);
     }
 }
@@ -118,8 +145,9 @@ $suppressed = $db->query('SELECT * FROM campaign_suppression ORDER BY Created DE
       <?php if (empty($campaignRows)) { ?>
         <p class="text-muted">No campaigns yet. Create one in the “New campaign” tab.</p>
       <?php } else { ?>
+        <div class="table-responsive">
         <table class="table table-striped align-middle">
-          <thead><tr><th>Campaign</th><th>Status</th><th>Sent / Failed / Queued</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Campaign</th><th>Status</th><th>Recipients</th><th>Actions</th></tr></thead>
           <tbody>
           <?php foreach ($campaignRows as $c) {
               $stats = campaignStats($c->id);
@@ -132,8 +160,17 @@ $suppressed = $db->query('SELECT * FROM campaign_suppression ORDER BY Created DE
                 <small class="text-muted"><?= safeReturn($c->Subject) ?></small><br>
                 <small class="text-muted">Segment matches ~<?= (int)$estimate ?> user(s)</small>
               </td>
-              <td><span class="badge bg-secondary"><?= safeReturn($c->Status) ?></span></td>
-              <td><?= (int)$stats['sent'] ?> / <?= (int)$stats['failed'] ?> / <?= (int)$stats['queued'] ?></td>
+              <?php if ($stats === false) { ?>
+                <td colspan="3" class="text-danger">Recipient counts unavailable. Reload before continuing.</td>
+              <?php } else { ?>
+              <td><span class="badge bg-secondary"><?= safeReturn(campaignDeliveryStatus($stats)) ?></span></td>
+              <td>
+                <?= $stats['sent'] ?> sent, <?= $stats['failed'] ?> failed, <?= $stats['queued'] ?> queued<br>
+                <?= $stats['suppressed'] ?> suppressed, <?= $stats['uncertain'] ?> uncertain
+                <?php if ($stats['uncertain']) { ?>
+                  <p class="small mb-0">A send is in progress or unconfirmed. Check the mail log before reconciling it. Unconfirmed sends will not be retried.</p>
+                <?php } ?>
+              </td>
               <td>
                 <form method="post" action="<?= safeReturn($selfUrl) ?>" class="d-inline">
                   <?= tokenHere() ?><input type="hidden" name="id" value="<?= (int)$c->id ?>">
@@ -151,13 +188,15 @@ $suppressed = $db->query('SELECT * FROM campaign_suppression ORDER BY Created DE
                   onsubmit="return confirm('Delete this campaign and its send log?');">
                   <?= tokenHere() ?><input type="hidden" name="id" value="<?= (int)$c->id ?>">
                   <input type="hidden" name="do" value="delete">
-                  <button class="btn btn-sm btn-outline-danger">Delete</button>
+                  <button class="btn btn-sm btn-outline-danger" <?= $stats['uncertain'] ? 'disabled' : '' ?>>Delete</button>
                 </form>
               </td>
+              <?php } ?>
             </tr>
           <?php } ?>
           </tbody>
         </table>
+        </div>
         <p class="text-muted small">“Send batch” sends up to your configured batch size each click. Repeat until Queued reaches 0, or point the Cron Heartbeat example job at <code>files/cron_send.php</code> to drain the queue automatically.</p>
       <?php } ?>
     </div>
